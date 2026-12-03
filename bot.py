@@ -322,7 +322,16 @@ def get_base_amount():
     return get_setting_int("base_amount", BASE)
 
 def get_total_cap():
-    return get_setting_int("total_cap", BASE + BONUS_CAP)
+    # Загальний максимум більше не є окремим "спільним кошиком".
+    # Кожний напрямок має власний ліміт, а максимум разом — їх сума + база.
+    return (
+        get_base_amount()
+        + get_study_cap()
+        + get_category_cap("sport")
+        + get_category_cap("books")
+        + get_category_cap("help")
+        + get_category_cap("development")
+    )
 
 def get_bonus_cap():
     return max(0, get_total_cap() - get_base_amount())
@@ -381,38 +390,44 @@ def calc_study(tg_id, month):
         round(sum(study_level(tg_id,float(r["avg"])) for r in rows)/len(rows))
     )
 
-def approved_bonus(tg_id, month):
+def achievement_totals_by_category(tg_id, month, approved_only=False):
     c=db()
-    r=c.execute("""SELECT COALESCE(SUM(amount),0) s FROM entries
-                   WHERE tg_id=? AND month=? AND category!='study' AND status='approved'""",(tg_id,month)).fetchone()
-    c.close(); return int(r["s"])
+    sql="""SELECT category,COALESCE(SUM(amount),0) s
+           FROM entries
+           WHERE tg_id=? AND month=? AND category!='study'"""
+    params=[tg_id,month]
+    if approved_only:
+        sql+=" AND status='approved'"
+    sql+=" GROUP BY category"
+    rows=c.execute(sql,params).fetchall()
+    c.close()
+    raw={r["category"]:int(r["s"]) for r in rows}
+    capped={}
+    for category in CATS:
+        capped[category]=min(raw.get(category,0),get_category_cap(category))
+    return capped
+
+def approved_bonus(tg_id, month):
+    return sum(achievement_totals_by_category(tg_id,month,approved_only=True).values())
 
 def summary(tg_id, month):
     st = month_status(tg_id,month)
     study = calc_study(tg_id,month) if st=="approved" else 0
     other = approved_bonus(tg_id,month)
     base=get_base_amount()
-    bonus_cap=get_bonus_cap()
-    bonus=min(bonus_cap,study+other)
-    return study,other,bonus,min(get_total_cap(),base+bonus)
+    bonus=study+other
+    return study,other,bonus,base+bonus
 
 def achievement_total(tg_id, month):
-    c=db()
-    r=c.execute(
-        """SELECT COALESCE(SUM(amount),0) s FROM entries
-           WHERE tg_id=? AND month=? AND category!='study'""",
-        (tg_id,month)
-    ).fetchone()
-    c.close()
-    return int(r["s"])
+    return sum(achievement_totals_by_category(tg_id,month,approved_only=False).values())
 
 def projected_summary(tg_id, month):
     """Current calculation for admin, even before final approval."""
     study=calc_study(tg_id,month)
     other=achievement_total(tg_id,month)
     base=get_base_amount()
-    bonus=min(get_bonus_cap(),study+other)
-    total=min(get_total_cap(),base+bonus)
+    bonus=study+other
+    total=base+bonus
     return study,other,bonus,total
 
 def payout_after_loan(tg_id, month, gross_total):
@@ -433,7 +448,7 @@ def admin_detailed_text(tg_id, month):
         f"• База: {get_base_amount()} грн\n"
         f"• Навчання: {study} грн\n"
         f"• Досягнення: {other} грн\n"
-        f"• Бонуси після загального ліміту: {bonus} грн\n"
+        f"• Бонуси разом: {bonus} грн\n"
         f"💰 {label}: {total} грн\n"
         f"• Утримання позики: -{loan_deduction} грн\n"
         f"💳 До переказу: {payable} грн\n"
@@ -1186,7 +1201,7 @@ async def my_summary(update: Update, context: ContextTypes.DEFAULT_TYPE):
     await update.message.reply_text(
         f"📊 {u['name']} — {m}\n{status_label(st)}\n"
         f"База: {get_base_amount()} грн\nНавчання підтверджено: {s} грн\nІнші підтверджені: {o} грн\n"
-        f"Бонуси разом (до {get_bonus_cap()}): {b} грн\n\n"
+        f"Бонуси разом: {b} грн\n\n"
         f"💰 Нараховано: {t} грн (макс. {get_total_cap()})\n"
         f"💳 Утримання позики: -{deduction} грн\n"
         f"💵 До переказу: {payable} грн\n"
@@ -1436,7 +1451,6 @@ async def loans_admin(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 MONEY_SETTING_LABELS = {
     "base_amount": "💵 База",
-    "total_cap": "💰 Максимум разом",
     "study_cap": "🎓 Максимум за навчання",
     "cat_sport_cap": "🏃 Спорт",
     "cat_books_cap": "📚 Книги",
@@ -1451,8 +1465,8 @@ def money_settings_text():
     return (
         "⚙️ Суми та ліміти\n\n"
         f"💵 База: {base} грн\n"
-        f"🎁 Доступно бонусів: до {bonus} грн\n"
-        f"💰 Максимум разом: {total} грн\n"
+        f"🎁 Максимум бонусів сумарно: {bonus} грн\n"
+        f"💰 Максимум разом (автоматично): {total} грн\n"
         f"🎓 Максимум за навчання: {get_study_cap()} грн\n"
         f"🏃 Спорт: до {get_category_cap('sport')} грн\n"
         f"📚 Книги: до {get_category_cap('books')} грн\n"
@@ -1465,10 +1479,7 @@ async def money_settings_menu(update: Update, context: ContextTypes.DEFAULT_TYPE
     if not u or u["role"]!="admin":
         await update.message.reply_text("Спочатку авторизуйся як адміністратор."); return
     kb=InlineKeyboardMarkup([
-        [
-            InlineKeyboardButton("💵 База",callback_data="moneyedit:base_amount"),
-            InlineKeyboardButton("💰 Максимум разом",callback_data="moneyedit:total_cap"),
-        ],
+        [InlineKeyboardButton("💵 База",callback_data="moneyedit:base_amount")],
         [InlineKeyboardButton("🎓 Максимум навчання",callback_data="moneyedit:study_cap")],
         [
             InlineKeyboardButton("🏃 Спорт",callback_data="moneyedit:cat_sport_cap"),
@@ -1490,7 +1501,6 @@ async def moneyedit_cb(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if key not in MONEY_SETTING_LABELS: return
     defaults={
         "base_amount":BASE,
-        "total_cap":BASE+BONUS_CAP,
         "study_cap":STUDY_CAP,
         "cat_sport_cap":CATS["sport"][1],
         "cat_books_cap":CATS["books"][1],
@@ -1520,21 +1530,9 @@ async def save_money_setting_text(update: Update, context: ContextTypes.DEFAULT_
         await update.message.reply_text("Сума не може бути від'ємною.")
         return True
 
-    if key=="total_cap" and amount<get_base_amount():
-        await update.message.reply_text(
-            f"Максимум разом не може бути меншим за базу ({get_base_amount()} грн)."
-        )
-        return True
-
     set_setting_int(key,amount)
     context.user_data.pop("money_setting_edit",None)
     warning=""
-    if key=="study_cap" and amount>get_bonus_cap():
-        warning=(
-            f"\n\n⚠️ Зараз загальний бонусний ліміт — {get_bonus_cap()} грн, "
-            "тому фактично понад нього в загальну суму не потрапить. "
-            "За потреби збільш «💰 Максимум разом»."
-        )
     await update.message.reply_text(
         f"✅ {MONEY_SETTING_LABELS[key]}: {amount} грн.\n\n"
         + money_settings_text() + warning,
@@ -1659,7 +1657,15 @@ async def save_study_rate_text(update: Update, context: ContextTypes.DEFAULT_TYP
     except ValueError:
         await update.message.reply_text("Введи лише суму числом, наприклад 450.")
         return True
-    amount=max(0,min(amount,get_study_cap()))
+    if amount<0:
+        await update.message.reply_text("Сума не може бути від'ємною.")
+        return True
+    if amount>get_study_cap():
+        await update.message.reply_text(
+            f"⚠️ Не можу встановити {amount} грн: максимум за навчання зараз {get_study_cap()} грн. "
+            "Спочатку збільш «🎓 Максимум за навчання»."
+        )
+        return True
     scale,threshold=edit
     c=db()
     c.execute(
@@ -1714,7 +1720,8 @@ async def admin_month_summary(update: Update, context: ContextTypes.DEFAULT_TYPE
 async def rules(update: Update, context: ContextTypes.DEFAULT_TYPE):
     await update.message.reply_text(
         f"Обліковий період — попередній календарний місяць: у жовтні заповнюється вересень, у листопаді — жовтень.\n"
-        f"База — {get_base_amount()} грн/міс. Бонусний фонд — до {get_bonus_cap()} грн. Максимум — {get_total_cap()} грн.\n"
+        f"База — {get_base_amount()} грн/міс. Максимум разом рахується автоматично: {get_total_cap()} грн.\n"
+        "Навчання, спорт, книги, допомога та саморозвиток мають окремі ліміти й додаються між собою — один напрямок не зменшує інший.\n"
         "Навчання: Влад — 12-бальна система, Ромчик — 6-бальна. Кожен сам пише назву предмета й середню оцінку.\n"
         f"Бонус за навчання бот рахує автоматично, максимум {get_study_cap()} грн.\n"
         "Список предметів зберігається між місяцями: у новому періоді дитина лише ставить нові середні бали.\n"
