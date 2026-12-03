@@ -88,6 +88,10 @@ fi
 mv "$tmp/src" "$APP_DIR"
 chown -R "$BOT_USER:$BOT_GROUP" "$APP_DIR"
 
+# Record the exact start of this deployment so stale historical errors
+# can never trigger a rollback of a healthy new version.
+health_since="$(date --iso-8601=seconds)"
+
 if ! systemctl start "$SERVICE"; then
   echo "Start failed; rolling back."
   rm -rf "$APP_DIR"
@@ -110,9 +114,10 @@ if [[ "$(systemctl is-active "$SERVICE" 2>/dev/null || true)" != "active" ]]; th
   exit 8
 fi
 
-journal="$(journalctl -u "$SERVICE" -n 60 --no-pager -o cat 2>/dev/null || true)"
+journal="$(journalctl -u "$SERVICE" --since "$health_since" --no-pager -o cat 2>/dev/null || true)"
 if printf '%s\n' "$journal" | grep -Eiq 'Traceback|InvalidToken|Conflict: terminated by other getUpdates|ERROR:'; then
-  echo "Service is active but recent log contains an error signature; rolling back."
+  echo "Service is active but NEW logs from this deployment contain an error signature; rolling back."
+  printf '%s\n' "$journal" | tail -n 60
   systemctl stop "$SERVICE" || true
   rm -rf "$APP_DIR"
   if [[ -n "$backup" && -d "$backup" ]]; then
