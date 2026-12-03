@@ -1120,7 +1120,7 @@ async def pending_admin(update: Update, context: ContextTypes.DEFAULT_TYPE):
     c=db()
     rows=c.execute("""SELECT ms.tg_id,ms.month,u.name FROM month_state ms
                       JOIN users u ON u.tg_id=ms.tg_id
-                      WHERE ms.status='submitted' ORDER BY ms.month, u.name""").fetchall()
+                      WHERE ms.status='submitted' AND u.name!='Тест' ORDER BY ms.month, u.name""").fetchall()
     c.close()
     if not rows:
         await update.message.reply_text("Немає місяців на підтвердження."); return
@@ -1136,7 +1136,7 @@ async def pending_admin(update: Update, context: ContextTypes.DEFAULT_TYPE):
 async def reset_menu(update: Update, context: ContextTypes.DEFAULT_TYPE):
     u=get_user(update.effective_user.id)
     if not u or u["role"]!="admin": return
-    c=db(); kids=c.execute("SELECT tg_id,name FROM users WHERE role='child' ORDER BY name").fetchall(); c.close()
+    c=db(); kids=c.execute("SELECT tg_id,name FROM users WHERE role='child' AND name!='Тест' ORDER BY name").fetchall(); c.close()
     if not kids:
         await update.message.reply_text("Хлопці ще не підключені."); return
     kb=InlineKeyboardMarkup([[InlineKeyboardButton(f"♻️ {k['name']} — {month_key()}",callback_data=f"resetask:{k['tg_id']}:{month_key()}")] for k in kids])
@@ -1180,7 +1180,7 @@ async def history_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     m=context.args[0].strip()
     c=db(); rows=c.execute("""SELECT ma.snapshot,ma.archived_at,u.name FROM month_archives ma
                               LEFT JOIN users u ON u.tg_id=ma.tg_id
-                              WHERE ma.month=? ORDER BY ma.id""",(m,)).fetchall(); c.close()
+                              WHERE ma.month=? AND u.name!='Тест' ORDER BY ma.id""",(m,)).fetchall(); c.close()
     if not rows:
         await update.message.reply_text(f"Архівів за {m} немає."); return
     for r in rows:
@@ -1415,7 +1415,7 @@ async def loans_admin(update: Update, context: ContextTypes.DEFAULT_TYPE):
     rows=c.execute(
         """SELECT l.*,u.name FROM loans l
            LEFT JOIN users u ON u.tg_id=l.tg_id
-           WHERE l.status IN ('pending','active')
+           WHERE l.status IN ('pending','active') AND u.name!='Тест'
            ORDER BY CASE l.status WHEN 'pending' THEN 0 ELSE 1 END,l.id"""
     ).fetchall()
     c.close()
@@ -1686,7 +1686,7 @@ async def admin_reports(update: Update, context: ContextTypes.DEFAULT_TYPE):
     u=get_user(update.effective_user.id)
     if not u or u["role"]!="admin":
         await update.message.reply_text("Спочатку авторизуйся як адміністратор."); return
-    c=db(); kids=c.execute("SELECT * FROM users WHERE role='child' ORDER BY name").fetchall(); c.close()
+    c=db(); kids=c.execute("SELECT * FROM users WHERE role='child' AND name!='Тест' ORDER BY name").fetchall(); c.close()
     if not kids:
         await update.message.reply_text("Хлопці ще не підключені."); return
     m=month_key()
@@ -1699,7 +1699,7 @@ async def admin_month_summary(update: Update, context: ContextTypes.DEFAULT_TYPE
     u=get_user(update.effective_user.id)
     if not u or u["role"]!="admin":
         await update.message.reply_text("Спочатку авторизуйся як адміністратор."); return
-    c=db(); kids=c.execute("SELECT * FROM users WHERE role='child' ORDER BY name").fetchall(); c.close()
+    c=db(); kids=c.execute("SELECT * FROM users WHERE role='child' AND name!='Тест' ORDER BY name").fetchall(); c.close()
     if not kids:
         await update.message.reply_text("Хлопці ще не підключені."); return
 
@@ -1708,9 +1708,6 @@ async def admin_month_summary(update: Update, context: ContextTypes.DEFAULT_TYPE
     grand_total=0
     for k in kids:
         block,payable=admin_short_child_text(k["tg_id"],m)
-        if k["name"]=="Тест":
-            block+="\n🧪 Тестовий акаунт — у загальну суму не додаю."
-            payable=0
         parts.append(block)
         grand_total+=payable
 
