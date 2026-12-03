@@ -1,0 +1,24 @@
+name: Deploy Motivation Bot to Ubuntu
+
+on:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: motivation-ubuntu-deploy
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    runs-on: [self-hosted, Linux, X64]
+    timeout-minutes: 10
+    steps:
+      - name: Deploy via restricted root helper
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo -n /usr/local/sbin/deploy-motivation-bot
+          systemctl is-active --quiet telegram-bot@motivation.service
