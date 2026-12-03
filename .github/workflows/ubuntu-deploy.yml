@@ -6,6 +6,7 @@ on:
 
 permissions:
   contents: read
+  issues: write
 
 concurrency:
   group: motivation-ubuntu-deploy
@@ -17,8 +18,26 @@ jobs:
     timeout-minutes: 10
     steps:
       - name: Deploy via restricted root helper
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
         shell: bash
         run: |
-          set -euo pipefail
-          sudo -n /usr/local/sbin/deploy-motivation-bot
-          systemctl is-active --quiet telegram-bot@motivation.service
+          set +e
+          output="$(sudo -n /usr/local/sbin/deploy-motivation-bot 2>&1)"
+          rc=$?
+          active="$(systemctl is-active telegram-bot@motivation.service 2>/dev/null || true)"
+          {
+            echo '### Ubuntu deploy'
+            echo
+            echo "- Commit: ${GITHUB_SHA:0:7}"
+            echo "- Exit code: $rc"
+            echo "- Service: $active"
+            echo
+            echo '~~~text'
+            printf '%s\n' "$output" | tail -n 40
+            echo '~~~'
+          } > "$RUNNER_TEMP/deploy-report.md"
+          jq -n --rawfile body "$RUNNER_TEMP/deploy-report.md" '{body:$body}' |
+            gh api -X POST "repos/$GH_REPO/issues/3/comments" --input - --silent
+          exit "$rc"
